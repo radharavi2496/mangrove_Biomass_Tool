@@ -1,1 +1,52 @@
+name: Build Windows installer
 
+on:
+  workflow_dispatch:      # "Run workflow" button on the Actions page
+  push:                   # also builds automatically after every upload
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Get the files
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install libraries
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Build MangroveTool.exe
+        run: >
+          pyinstaller --noconfirm --windowed --name MangroveTool
+          --icon app.ico
+          --add-data "logo.png;."
+          --add-data "logo_small.png;."
+          --add-data "app_icon.png;."
+          --add-data "app.ico;."
+          --collect-all rasterio
+          --hidden-import openpyxl
+          --hidden-import matplotlib.backends.backend_tkagg
+          --hidden-import matplotlib.backends.backend_pdf
+          mangrove_gui.py
+
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Build the installer
+        run: |
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          & $iscc installer.iss
+          if (!(Test-Path "installer\MangroveTool_Setup_v1.0.exe")) { throw "Installer was not created" }
+
+      - name: Download link for the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: MangroveTool_Setup_v1.0
+          path: installer/MangroveTool_Setup_v1.0.exe
+          retention-days: 30
