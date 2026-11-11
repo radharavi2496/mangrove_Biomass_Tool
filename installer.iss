@@ -6,7 +6,7 @@
 ;  Result:  installer\MangroveTool_Setup_v1.0.exe
 ; ==========================================================================
 
-#define AppName      "Mangrove Height & Biomass Tool"
+#define AppName      "Mangrove Canopy Height Tool"
 #define AppShortName "Mangrove Tool"
 #define AppVersion   "1.0"
 #define AppPublisher "Autonomous Pioneer"
