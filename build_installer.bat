@@ -25,6 +25,7 @@ pyinstaller --noconfirm --windowed --name MangroveTool ^
   --add-data "app.ico;." ^
   --collect-all rasterio ^
   --hidden-import openpyxl ^
+  --hidden-import mangrove_carbon ^
   --hidden-import matplotlib.backends.backend_tkagg ^
   --hidden-import matplotlib.backends.backend_pdf ^
   mangrove_gui.py

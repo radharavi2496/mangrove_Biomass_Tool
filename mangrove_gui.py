@@ -2,7 +2,7 @@
 mangrove_gui.py  -  Mangrove Height & Biomass Tool (window)
 ===========================================================
 LEFT   : inputs, RUN button, download buttons
-RIGHT  : map tabs  -  Canopy Height | Mangrove Area | Biomass | Swipe | Summary | Log
+RIGHT  : map tabs  -  Canopy Height | Mangrove Area | Biomass | Carbon | Swipe | Summary | Log
 
 Run from source :  python mangrove_gui.py
 Build .exe      :  build_exe.bat
@@ -22,6 +22,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
 import mangrove_core as core
+import mangrove_carbon as carbon
 
 GREEN = "#1b5e33"
 TIF = [("GeoTIFF", "*.tif *.tiff"), ("All files", "*.*")]
@@ -61,6 +62,8 @@ class App(tk.Tk):
         self.f = {k: tk.StringVar() for k in ("dsm", "dtm", "ndvi", "gndvi", "ndre", "out")}
         self.site = tk.StringVar(value="Mangrove site")
         self.set = {k: tk.StringVar(value=str(v)) for k, v in core.DEFAULTS.items()}
+        self.cset = {k: tk.StringVar(value=str(v)) for k, v in carbon.CARBON_DEFAULTS.items()}
+        self.zone = tk.StringVar(value=carbon.zone_for_r(carbon.CARBON_DEFAULTS["rs_ratio"]))
 
         # left panel scrolls, so every button stays reachable on small screens
         holder = ttk.Frame(self, width=400)
@@ -122,6 +125,11 @@ class App(tk.Tk):
         ttk.Label(s2, text="H = mean canopy height (CHM),  cover from NDVI.\n"
                            "No field data needed.  a, b in Advanced settings.",
                   style="Hint.TLabel").pack(anchor="w", padx=(22, 0))
+        ttk.Label(s2, text="✔  Carbon:   above-ground + root (+ soil)  →  CO₂e").pack(
+            anchor="w", pady=(3, 0))
+        ttk.Label(s2, text="IPCC mangrove defaults; climate zone and soil carbon\n"
+                           "in Advanced settings.",
+                  style="Hint.TLabel").pack(anchor="w", padx=(22, 0))
 
         s3 = ttk.LabelFrame(p, text=" 3  Output ", style="Sec.TLabelframe", padding=6)
         s3.pack(fill="x", pady=4)
@@ -149,6 +157,43 @@ class App(tk.Tk):
         for i, (lab, k) in enumerate(labels):
             ttk.Label(self.adv, text=lab).grid(row=i, column=0, sticky="w", pady=1)
             ttk.Entry(self.adv, textvariable=self.set[k], width=8).grid(row=i, column=1, padx=6)
+
+        # carbon settings
+        i = len(labels)
+        ttk.Separator(self.adv).grid(row=i, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        ttk.Label(self.adv, text="Carbon", font=("Segoe UI", 9, "bold"),
+                  foreground=GREEN).grid(row=i + 1, column=0, sticky="w")
+        ttk.Label(self.adv, text="Climate zone (root:shoot)").grid(row=i + 2, column=0,
+                                                                   sticky="w", pady=1)
+        cz = ttk.Combobox(self.adv, textvariable=self.zone, state="readonly", width=12,
+                          values=list(carbon.CLIMATE_R) + ["Custom"])
+        cz.grid(row=i + 2, column=1, padx=6)
+
+        def _zone(*_):
+            z = self.zone.get()
+            if z in carbon.CLIMATE_R:
+                self.cset["rs_ratio"].set(str(carbon.CLIMATE_R[z]))
+        self.zone.trace_add("write", _zone)
+
+        def _r(*_):
+            try:
+                z = carbon.zone_for_r(float(self.cset["rs_ratio"].get()))
+            except ValueError:
+                z = "Custom"
+            if z != self.zone.get():
+                self.zone.set(z)
+        self.cset["rs_ratio"].trace_add("write", _r)
+
+        clabels = [("Carbon fraction of AGB", "cf_ag"),
+                   ("Root:shoot ratio", "rs_ratio"),
+                   ("Carbon fraction of roots", "cf_bg"),
+                   ("Soil carbon (Mg C/ha, 0 = off)", "soc_stock")]
+        for j, (lab, k) in enumerate(clabels, start=i + 3):
+            ttk.Label(self.adv, text=lab).grid(row=j, column=0, sticky="w", pady=1)
+            ttk.Entry(self.adv, textvariable=self.cset[k], width=8).grid(row=j, column=1, padx=6)
+        ttk.Label(self.adv, text="Soil carbon e.g. 43 = Red Sea A. marina (1 m);\n"
+                                 "386 = IPCC global default (1 m)",
+                  style="Hint.TLabel").grid(row=j + 1, column=0, columnspan=2, sticky="w")
         self.adv_anchor = ttk.Frame(p); self.adv_anchor.pack(fill="x")
 
         ttk.Button(p, text="▶  RUN", style="Run.TButton", command=self.start).pack(fill="x", pady=(10, 4))
@@ -166,6 +211,20 @@ class App(tk.Tk):
                                   style="DL.TButton", command=self.open_folder, state="disabled")
         for b in (self.btn_pdf, self.btn_xls, self.btn_dir):
             b.pack(fill="x", pady=2)
+
+        s5 = ttk.LabelFrame(p, text=" 5  Carbon deliverables ", style="Sec.TLabelframe", padding=6)
+        s5.pack(fill="x", pady=(4, 0))
+        self.btn_cpdf = ttk.Button(s5, text="⬇  Carbon report (PDF)", style="DL.TButton",
+                                   command=self.dl_carbon_pdf, state="disabled")
+        self.btn_cxls = ttk.Button(s5, text="⬇  Carbon Excel (pools + per cell)",
+                                   style="DL.TButton", command=self.dl_carbon_xls,
+                                   state="disabled")
+        for b in (self.btn_cpdf, self.btn_cxls):
+            b.pack(fill="x", pady=2)
+        ttk.Label(s5, text="Output folder also gets Carbon.tif, Map_Carbon.png,\n"
+                           "Map_CO2e.png, Map_Carbon_Pools.png, Carbon_Summary.txt",
+                  style="Hint.TLabel").pack(anchor="w")
+        self.dl_buttons = (self.btn_pdf, self.btn_xls, self.btn_dir, self.btn_cpdf, self.btn_cxls)
 
     def _pick(self, parent, label, key, types):
         r = ttk.Frame(parent); r.pack(fill="x", pady=2)
@@ -197,11 +256,23 @@ class App(tk.Tk):
                            ("agb", "  Biomass  ")):
             self._map_tab(key, title)
 
+        # carbon tab
+        tab = ttk.Frame(self.nb); self.nb.add(tab, text="  Carbon  ")
+        self.tab_carbon = tab
+        bar = ttk.Frame(tab, padding=6); bar.pack(fill="x")
+        ttk.Label(bar, text="Show").pack(side="left")
+        self.c_names = {v[0]: k for k, v in carbon.CARBON_MAPS.items()}
+        self.c_show = tk.StringVar(value=carbon.CARBON_MAPS["total_c"][0])
+        ttk.Combobox(bar, textvariable=self.c_show, values=list(self.c_names),
+                     state="readonly", width=28).pack(side="left", padx=4)
+        self.c_show.trace_add("write", lambda *_: self.draw_carbon())
+        self._canvas_in(tab, "carbon")
+
         # swipe tab
         tab = ttk.Frame(self.nb); self.nb.add(tab, text="  ⇆ Swipe  ")
         bar = ttk.Frame(tab, padding=6); bar.pack(fill="x")
         names = ["Canopy height (m)", "NDVI", "Mangrove area", "Biomass (Mg/ha)",
-                 "Ground elevation DTM (m)"]
+                 "Total carbon (Mg C/ha)", "CO2e (Mg/ha)", "Ground elevation DTM (m)"]
         self.sw_l = tk.StringVar(value="NDVI"); self.sw_r = tk.StringVar(value="Canopy height (m)")
         ttk.Label(bar, text="Left layer").pack(side="left")
         self.cb_l = ttk.Combobox(bar, textvariable=self.sw_l, values=names, state="readonly",
@@ -222,7 +293,7 @@ class App(tk.Tk):
 
         # summary tab
         tab = ttk.Frame(self.nb, padding=10); self.nb.add(tab, text="  Summary  ")
-        self.tree = ttk.Treeview(tab, columns=("v",), show="tree headings", height=10)
+        self.tree = ttk.Treeview(tab, columns=("v",), show="tree headings", height=16)
         self.tree.heading("#0", text="Result"); self.tree.heading("v", text="Value")
         self.tree.column("#0", width=260); self.tree.column("v", width=420)
         self.tree.pack(fill="x")
@@ -239,6 +310,7 @@ class App(tk.Tk):
 
         # log tab
         tab = ttk.Frame(self.nb); self.nb.add(tab, text="  Log  ")
+        self.tab_log = tab
         self.log_box = scrolledtext.ScrolledText(tab, font=("Consolas", 9))
         self.log_box.pack(fill="both", expand=True)
 
@@ -255,6 +327,12 @@ class App(tk.Tk):
     def _map_tab(self, key, title):
         tab = ttk.Frame(self.nb); self.nb.add(tab, text=title)
         self._canvas_in(tab, key)
+
+    def draw_carbon(self):
+        if not self.result or "carbon" not in self.result:
+            return
+        carbon.draw_carbon_map(self.figs["carbon"], self.result, self.c_names[self.c_show.get()])
+        self.canvases["carbon"].draw_idle()
 
     def draw_swipe(self):
         if not self.result:
@@ -273,11 +351,17 @@ class App(tk.Tk):
         for k in ("chm", "mangrove", "agb"):
             core.draw_map(self.figs[k], r, k)
             self.canvases[k].draw_idle()
+        self.draw_carbon()
         self.draw_swipe()
         self.tree.delete(*self.tree.get_children())
         for k, v in r["stats"].items():
             self.tree.insert("", "end", text=k, values=(v,))
         self.tree.insert("", "end", text="Method", values=(r["method"],))
+        c = self.tree.insert("", "end", text="Carbon stock", values=("",), open=True)
+        for k, v in r["carbon"]["stats"].items():
+            self.tree.insert(c, "end", text=k, values=(v,))
+        self.tree.insert(c, "end", text="Carbon method",
+                         values=("; ".join(carbon.method_lines(r["carbon"]["params"])),))
         # swipe layers + predictor list follow what the user actually provided
         names = list(r["layers"])
         self.cb_l.configure(values=names); self.cb_r.configure(values=names)
@@ -286,7 +370,7 @@ class App(tk.Tk):
             t, u, what = core.PREDICTOR_INFO[k][:3]
             self.ptree.insert("", "end", iid=k, text=t,
                               values=(u, what, "YES" if k in core.USED_IN_EQUATION else "reference"))
-        self.nb.select(2)
+        self.nb.select(self.tab_carbon)
 
     # ======================================================================
     # RUN
@@ -319,7 +403,10 @@ class App(tk.Tk):
             kw = dict(dsm_path=self.f["dsm"].get(), dtm_path=self.f["dtm"].get(),
                       ndvi_path=self.f["ndvi"].get(), out_dir=self.f["out"].get(),
                       log=self.log, **opt,
-                      **{k: self._num(v, k) for k, v in self.set.items()})
+                      **{k: self._num(v, k) for k, v in self.set.items()},
+                      **{k: self._num(v, lab) for (k, v), lab in zip(
+                          self.cset.items(), ("Carbon fraction of AGB", "Root:shoot ratio",
+                                              "Carbon fraction of roots", "Soil carbon"))})
         except ValueError as e:
             messagebox.showwarning("Check inputs", str(e)); return
 
@@ -329,10 +416,10 @@ class App(tk.Tk):
         if kw["ndre_path"]:
             self.inputs["NDRE"] = kw["ndre_path"]
         self.log_box.delete("1.0", "end")
-        for btn in (self.btn_pdf, self.btn_xls, self.btn_dir):
+        for btn in self.dl_buttons:
             btn.configure(state="disabled")
         self.prog.start(12)
-        self.nb.select(5)
+        self.nb.select(self.tab_log)
         threading.Thread(target=self._work, args=(kw,), daemon=True).start()
 
     def _work(self, kw):
@@ -341,13 +428,14 @@ class App(tk.Tk):
             def done():
                 self.result = res
                 self.show_results()
-                for btn in (self.btn_pdf, self.btn_xls, self.btn_dir):
+                for btn in self.dl_buttons:
                     btn.configure(state="normal")
                 self.status.configure(text="Finished - see maps, then download results")
             self.after(0, done)
         except Exception as e:
-            self.log("\nERROR: " + str(e)); self.log(traceback.format_exc())
-            self.after(0, lambda: messagebox.showerror("Error", str(e)))
+            msg = str(e)
+            self.log("\nERROR: " + msg); self.log(traceback.format_exc())
+            self.after(0, lambda: messagebox.showerror("Error", msg))
         finally:
             self.after(0, self.prog.stop)
 
@@ -370,8 +458,9 @@ class App(tk.Tk):
                 self.after(0, lambda: messagebox.showerror(
                     "Error", "Cannot save - is the file open in another program? Close it and try again."))
             except Exception as e:
+                msg = str(e)
                 self.log(traceback.format_exc())
-                self.after(0, lambda: messagebox.showerror("Error", str(e)))
+                self.after(0, lambda: messagebox.showerror("Error", msg))
             finally:
                 self.after(0, self.prog.stop)
         threading.Thread(target=work, daemon=True).start()
@@ -381,6 +470,14 @@ class App(tk.Tk):
 
     def dl_xls(self):
         self._export(core.export_excel, ".xlsx", "Mangrove_Results.xlsx", "Excel workbook")
+
+    def dl_carbon_pdf(self):
+        self._export(carbon.export_carbon_report, ".pdf", "Mangrove_Carbon_Report.pdf",
+                     "Carbon report")
+
+    def dl_carbon_xls(self):
+        self._export(carbon.export_carbon_excel, ".xlsx", "Mangrove_Carbon_Results.xlsx",
+                     "Carbon Excel workbook")
 
     def open_folder(self):
         d = self.f["out"].get()
