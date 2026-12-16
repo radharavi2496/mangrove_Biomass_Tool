@@ -17,11 +17,16 @@ STEPS    1. Resample all rasters to one common grid
               cover = share of the cell that is mangrove (from NDVI + CHM)
               default a = 2.248, b = 1.81  (Suwa et al. 2021, common model for
               Asian mangroves: ln AGB = 0.81 + 1.81 ln H)
-         6. GeoTIFFs + map images + summary
+         6. Carbon stocks (mangrove_carbon.py): AGC, root carbon, optional soil
+            carbon, CO2e  -> separate carbon deliverables
+         7. GeoTIFFs + map images + summary
 
 OUTPUTS  CHM.tif, Mangrove_area.tif, AGB.tif, Predictors.tif,
          Map_CHM.png, Map_Mangrove.png, Map_Biomass.png, Map_Overview.png,
          Summary.txt, and on request Mangrove_Report.pdf + Mangrove_Results.xlsx
+CARBON   Carbon.tif, Map_Carbon.png, Map_CO2e.png, Map_Carbon_Pools.png,
+         Carbon_Summary.txt, and on request Mangrove_Carbon_Report.pdf +
+         Mangrove_Carbon_Results.xlsx   (see mangrove_carbon.py)
 VIEWER   draw_map()   - single maps;  draw_swipe() - two-layer swipe comparison
 """
 
@@ -311,7 +316,8 @@ def build_predictors(chm, ndvi, dtm, mask, f, extra=None):
 
 
 def process(dsm, dtm, ndvi, res, origin, ndvi_thr, min_height, max_height,
-            cell_size, agb_a=2.248, agb_b=1.81, log=print, extra=None, **_):
+            cell_size, agb_a=2.248, agb_b=1.81, log=print, extra=None,
+            cf_ag=0.451, rs_ratio=0.29, cf_bg=0.39, soc_stock=0.0, **_):
     """
     Core calculation on in-memory arrays.
     Returns a result dict used for maps, files and the summary.
@@ -362,13 +368,7 @@ def process(dsm, dtm, ndvi, res, origin, ndvi_thr, min_height, max_height,
         "Max canopy height": f"{np.nanmax(hm):.2f} m",
         "Mean biomass": f"{np.nanmean(agb):,.1f} Mg/ha",
         "Total biomass": f"{total:,.1f} t",
-        "Carbon (x 0.47)": f"{total * 0.47:,.1f} t C",
-        "CO2 equivalent": f"{total * 0.47 * 3.67:,.1f} t CO2e",
     }
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        for name, arr in extra.items():
-            stats[f"Mean {name} (mangrove)"] = f"{np.nanmean(np.where(mask, arr, np.nan)):.3f}"
 
     # light-weight copies of every layer for the swipe viewer (fine grid layers
     # are thinned to <=1500 px; biomass is resampled to the fine-grid extent)
@@ -387,12 +387,25 @@ def process(dsm, dtm, ndvi, res, origin, ndvi_thr, min_height, max_height,
     for name, arr in extra.items():
         layers[name] = (_display(arr), ext_fine, "index")
 
-    return dict(chm=chm, mask=mask, pred=pred, pred_names=pred_names,
-                extra_names=list(extra), agb=agb, res=res, cell=cell,
-                x0=x0, y0=y0, stats=stats, method=method, layers=layers,
-                agb_a=agb_a, agb_b=agb_b,
-                settings=dict(ndvi_thr=ndvi_thr, min_height=min_height,
-                              max_height=max_height, cell_size=cell))
+    result = dict(chm=chm, mask=mask, pred=pred, pred_names=pred_names,
+                  extra_names=list(extra), agb=agb, res=res, cell=cell,
+                  x0=x0, y0=y0, stats=stats, method=method, layers=layers,
+                  agb_a=agb_a, agb_b=agb_b,
+                  settings=dict(ndvi_thr=ndvi_thr, min_height=min_height,
+                                max_height=max_height, cell_size=cell))
+
+    log("Carbon stocks: AGC + root carbon" + (" + soil carbon" if soc_stock > 0 else "")
+        + " -> CO2e")
+    import mangrove_carbon
+    c = mangrove_carbon.compute_carbon(result, cf_ag=cf_ag, rs_ratio=rs_ratio,
+                                       cf_bg=cf_bg, soc_stock=soc_stock, log=log)
+    stats["Total carbon stock"] = c["stats"]["Total carbon stock"]
+    stats["CO2 equivalent"] = c["stats"]["CO2 equivalent"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for name, arr in extra.items():
+            stats[f"Mean {name} (mangrove)"] = f"{np.nanmean(np.where(mask, arr, np.nan)):.3f}"
+    return result
 
 
 # =============================================================================
@@ -659,7 +672,11 @@ def export_report(result, pdf_path, project="Mangrove site", inputs=None, log=pr
             + (", " + ", ".join(r["extra_names"]) if r["extra_names"] else "") + ".",
             f"5. Biomass: AGB = {r['agb_a']:g} x H^{r['agb_b']:g} x canopy cover "
             "(H = mean canopy height, cover from NDVI + CHM).",
-            "6. Carbon = biomass x 0.47;  CO2e = carbon x 3.67.",
+            "6. Carbon = AGB x {:g} + root biomass (AGB x {:g}) x {:g}{};  CO2e = carbon x 44/12.\n"
+            "    Full breakdown in the separate Mangrove Carbon Report.".format(
+                r["carbon"]["params"]["cf_ag"], r["carbon"]["params"]["rs_ratio"],
+                r["carbon"]["params"]["cf_bg"],
+                " + soil" if r["carbon"]["params"]["soc_stock"] > 0 else ""),
         ]
         for st in steps:
             f.text(0.08, y, st, fontsize=9, va="top", linespacing=1.4)
@@ -851,7 +868,7 @@ def export_excel(result, xlsx_path, project="Mangrove site", inputs=None, log=pr
               f"Biomass cell size: {r['cell']:.0f} m",
               f"Mangrove = NDVI >= {s['ndvi_thr']} and canopy height >= {s['min_height']} m",
               f"Biomass model: {r['method']}",
-              "Carbon = biomass x 0.47;  CO2e = carbon x 3.67"]:
+              "Carbon: see Mangrove_Carbon_Results.xlsx / Carbon report for the pool breakdown"]:
         ws.cell(row=row, column=1, value=t); row += 1
     if inputs:
         row += 1
@@ -955,7 +972,7 @@ def summary_text(result, inputs):
 def run(dsm_path, dtm_path, ndvi_path, out_dir,
         ndvi_thr=0.3, min_height=1.0, max_height=60.0, cell_size=20.0,
         proc_res=0.5, agb_a=2.248, agb_b=1.81, gndvi_path=None, ndre_path=None,
-        log=print):
+        cf_ag=0.451, rs_ratio=0.29, cf_bg=0.39, soc_stock=0.0, log=print):
     os.makedirs(out_dir, exist_ok=True)
 
     log("Step 1/5  Reading and aligning rasters")
@@ -963,7 +980,8 @@ def run(dsm_path, dtm_path, ndvi_path, out_dir,
     dsm, dtm, ndvi, res, (x0, y0), crs, extra = read_aligned(
         dsm_path, dtm_path, ndvi_path, proc_res, log, extra_paths)
     r = process(dsm, dtm, ndvi, res, (x0, y0), ndvi_thr, min_height, max_height,
-                cell_size, agb_a, agb_b, log, extra=extra)
+                cell_size, agb_a, agb_b, log, extra=extra,
+                cf_ag=cf_ag, rs_ratio=rs_ratio, cf_bg=cf_bg, soc_stock=soc_stock)
     del dsm, dtm, ndvi, extra
 
     log("Saving results")
@@ -974,6 +992,8 @@ def run(dsm_path, dtm_path, ndvi_path, out_dir,
     write_tif(os.path.join(out_dir, "Predictors.tif"),
               [r["pred"][k] for k in r["pred_names"]], crs, x0, y0, r["cell"], r["pred_names"])
     save_maps(r, out_dir, log)
+    import mangrove_carbon
+    mangrove_carbon.save_carbon_outputs(r, out_dir, crs, log)
     inputs = {"DSM": dsm_path, "DTM": dtm_path, "NDVI": ndvi_path}
     inputs.update({k: v for k, v in extra_paths.items() if v})
     txt = summary_text(r, inputs)
